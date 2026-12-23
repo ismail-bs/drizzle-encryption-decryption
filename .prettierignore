@@ -8,3 +8,5 @@ CLAUDE.md
 bench/results/
 
 yarn.lock
+# Written by `changeset version` in its own layout (the version PR must pass CI).
+.changeset/*.json
