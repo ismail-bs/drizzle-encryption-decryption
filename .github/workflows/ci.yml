@@ -1,0 +1,193 @@
+# Lint, types, docs, package checks, and the test matrix.
+# Every action is pinned to a full commit SHA (tag in the comment); Dependabot
+# keeps them current. No secrets are used.
+name: ci
+
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+  # The full matrix weekly, so a new Node.js, Drizzle or PostgreSQL release that
+  # breaks something is caught even without changes here.
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, types, docs, package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --frozen-lockfile --ignore-scripts
+      - run: bash scripts/prepublish-gates.sh --quick
+
+  # Pull requests run the edges of the support range (oldest and newest
+  # Node.js and PostgreSQL); pushes to main and release branches, the weekly
+  # run and a manual run test every combination, so nothing is released
+  # without the full matrix.
+  plan:
+    name: Plan the test matrix
+    runs-on: ubuntu-latest
+    outputs:
+      embedded: ${{ steps.plan.outputs.embedded }}
+      servers: ${{ steps.plan.outputs.servers }}
+    steps:
+      - id: plan
+        env:
+          FULL: ${{ github.event_name != 'pull_request' }}
+        shell: python
+        run: |
+          import json, os
+          full = os.environ['FULL'] == 'true'
+          # "0" and "1" are the two Drizzle lines of yarn.lock (0.45 and 1.0).
+          embedded = [{'node': n, 'drizzle': d} for n in ([20, 22, 24, 26] if full else [20, 26]) for d in '01']
+          # The oldest version of the peer range.
+          embedded.append({'node': 24, 'drizzle': '0.45.2'})
+          servers = []
+          for postgres in ([15, 16, 17, 18, 19] if full else [15, 19]):
+              for driver in ['pg', 'postgres-js', 'pg-proxy']:
+                  servers += [{'postgres': postgres, 'driver': driver, 'drizzle': d} for d in '01']
+              servers.append({'postgres': postgres, 'driver': 'drizzle-postgres', 'drizzle': '1'})
+          # Neon's driver through a local stand-in for its service.
+          for driver in ['neon-http', 'neon-serverless']:
+              servers += [{'postgres': 17, 'driver': driver, 'drizzle': d} for d in '01']
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('embedded=' + json.dumps({'include': embedded}) + '\n')
+              out.write('servers=' + json.dumps({'include': servers}) + '\n')
+          print(f'{len(embedded)} jobs without a server, {len(servers)} with a server')
+
+  # All tests, with PostgreSQL inside the process (PGlite).
+  test:
+    name: Node ${{ matrix.node }} · Drizzle ${{ matrix.drizzle }}
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.embedded) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: yarn
+      # --ignore-engines: some dev tools require a newer Node.js than the
+      # runtime we test; they are not used by the test step.
+      - run: yarn install --frozen-lockfile --ignore-scripts --ignore-engines
+      - name: Install the older Drizzle version
+        if: matrix.drizzle != '0' && matrix.drizzle != '1'
+        run: npm install --no-save --no-package-lock --ignore-scripts --legacy-peer-deps "drizzle-orm-$VERSION@npm:drizzle-orm@$VERSION"
+        env:
+          VERSION: ${{ matrix.drizzle }}
+      - run: npx vitest run
+        env:
+          DFE_DRIZZLE: ${{ matrix.drizzle }}
+
+  # The tests that use a database driver, against real servers.
+  servers:
+    name: PostgreSQL ${{ matrix.postgres }} · ${{ matrix.driver }} · Drizzle ${{ matrix.drizzle }}
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.servers) }}
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --frozen-lockfile --ignore-scripts
+      - run: npx vitest run ordinary refused names maintenance random shapes net
+        env:
+          DFE_DRIZZLE: ${{ matrix.drizzle }}
+          DFE_DRIVER: ${{ matrix.driver }}
+          DFE_PG_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+
+  coverage:
+    name: Coverage, examples, docs samples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --frozen-lockfile --ignore-scripts
+      - run: npm run test:coverage
+      - run: npm run build
+      - run: node scripts/check-examples.mjs
+
+  runtimes:
+    name: Bun, Deno, Next.js, bundlers · Drizzle ${{ matrix.drizzle }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        drizzle: ['0.45.4', '1.0.0-rc.6']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --frozen-lockfile --ignore-scripts
+      - run: npm run build
+      - run: node scripts/runtimes.mjs --drizzle "$DRIZZLE"
+        env:
+          DRIZZLE: ${{ matrix.drizzle }}
+
+  # The package has no native code and no paths of its own; this shows it.
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --frozen-lockfile --ignore-scripts
+      # Not with npx: the .cmd files Yarn 1 writes look for the tool relative to
+      # the current folder when npx starts them, and do not find it.
+      - run: node node_modules/vitest/vitest.mjs run
+        env: { DFE_DRIZZLE: '0' }
+      - run: node node_modules/vitest/vitest.mjs run
+        env: { DFE_DRIZZLE: '1' }
+      - run: node node_modules/tsup/dist/cli-default.js
+      - run: node scripts/runtimes.mjs --only node,webpack,rollup,vite-ssr,next16
