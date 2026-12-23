@@ -536,3 +536,77 @@ it('a deeply nested condition does not keep the server busy', () => {
   // About 0.1 s. With the time growing by the cube of the depth: 4 s and more.
   expect(performance.now() - started).toBeLessThan(2000);
 });
+
+describe('comments are read as PostgreSQL reads them', () => {
+  it('text behind a nested comment, or behind a carriage return, is not hidden', async () => {
+    const where = (text: orm.SQL): any => db.select({ id: people.id }).from(people).where(text);
+    for (const text of [
+      sql`/* /* */ ' */ people.sender::text = ${S} or 'a' = 'b'`,
+      sql`/* /* */ -- */ people.sender::text = ${S}`,
+      sql`/*/* */ /* */ $$ */ people.sender::text = ${S} -- $$`,
+      sql`id = 5 -- c\r or people.sender::text = ${S}`,
+    ]) {
+      await refused(() => where(text));
+    }
+    for (const text of [
+      sql`select count(*) from ${people} /* /* */ where */ u where u.sender::text = ${S}`,
+      sql`select count(*) from ${people} /* /* */ where */ "u" where u.sender::text = ${S}`,
+      sql`select count(*) from ${people} -- where\r u where u.sender::text = ${S}`,
+      sql`select count(*) from ${people} U&"where" where "where".sender::text = ${S}`,
+      sql`select count(*) from ${people} /* c */ -- c\n "where" where "where".sender::text = ${S}`,
+    ]) {
+      await refused(() => db.execute(text));
+    }
+  });
+  it('random comments, quotes and line ends hide a column only if they do for PostgreSQL', async () => {
+    // Without the column, PostgreSQL's own error tells whether it reads the name.
+    const judge = new PGlite();
+    await judge.exec('create table people (id int)');
+    let state = 7;
+    const pick = (list: string[]): string => {
+      state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x6d2b79f5;
+      return list[((state ^ (state >>> 12)) >>> 0) % list.length]!;
+    };
+    const bits = ['/*', '*/', '/*/', '--', '\n', '\r', "'", '"', '$$', "e'", '\\', ' ', 'x', '-'];
+    const found = { read: 0, hidden: 0 };
+    for (let i = 0; i < 4000; i++) {
+      const junk = Array.from({ length: 1 + (i % 7) }, () => pick(bits)).join('');
+      const start = pick(['', '--', '/*', '/* /*']);
+      const end = pick(['', "'", '*/', '*/ */', '\n', '\r', '$$']);
+      const text = `id = 1 ${start}${junk}${end} or people.sender::text = 'x'`;
+      const answer = await judge.query(`select id from people where ${text}`).then(
+        () => 'hidden' as const,
+        (error) => /people\.sender does not exist/.test(error.message) && ('read' as const),
+      );
+      if (!answer) continue; // not valid SQL
+      found[answer]++;
+      const query = () => db.select({ id: people.id }).from(people).where(sql.raw(text)).toSQL();
+      if (answer === 'read') expect(query, text).toThrow(UnsupportedQueryError);
+      else expect(query, text).not.toThrow();
+    }
+    await judge.close();
+    expect(Math.min(found.read, found.hidden)).toBeGreaterThan(50);
+  });
+  it('a comment that names the column changes nothing', async () => {
+    const text = sql`/* a /* people.sender */ people.sender */ ${people.id} = 1 -- people.sender`;
+    expect(await db.select({ id: people.id }).from(people).where(text)).toEqual([{ id: 1 }]);
+    const count = sql`select count(*)::int as n from ${people} /* a /* b */ u */ where ${people.id} = 1`;
+    expect((await db.execute(count)).rows).toEqual([{ n: 1 }]);
+  });
+  it('many comments do not keep the server busy', () => {
+    // A pattern that tries every way to divide them: 0.7 s with 26, hours with 60.
+    const started = performance.now();
+    for (const [comments, end] of [
+      ['*//*', ''],
+      ['/**/', '"u"'],
+      ['/*', ''],
+      ['--\n', '"u"'],
+      [' ', 'u'],
+    ]) {
+      const text = sql.raw(`/*${comments!.repeat(20_000)}${end}`);
+      const query = sql`select count(*) from ${people} ${text}`;
+      expect(() => new (pg as any).PgDialect().sqlToQuery(query)).not.toThrow(RangeError);
+    }
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});

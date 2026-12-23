@@ -196,13 +196,44 @@ const plainText = (chunk: Any): string | undefined => {
 };
 
 /**
- * Comments (group 1), string literals (group 2), quoted names, other names,
- * and signs, read from left to right. A comment comes first, since a quote in
- * it means nothing. `''` in a literal ends it here and starts another one:
- * the same result, and no repeated group that runs out of stack.
+ * The start of a comment (group 1; `commentEnd` finds its end), string
+ * literals (group 2), quoted names, other names, and signs, read from left to
+ * right. A comment comes first, since a quote in it means nothing. `''` in a
+ * literal ends it here and starts another one: the same result, and no
+ * repeated group that runs out of stack.
  */
 const TOKENS =
-  /(--[^\n]*|\/\*(?:[^]*?\*\/|[^]*))|(\be'[^'\\]*(?:(?:\\[^]|'')[^'\\]*)*'|'[^']*'|\$((?:[\p{L}_][\p{L}\p{N}_]*)?)\$(?:[^]*?\$\3\$|[^]*))|(?:\bu&)?"[^"]*(?:""[^"]*)*"|[\p{L}_][\p{L}\p{N}_$]*|::|=>|\S/giu;
+  /(--|\/\*)|(\be'[^'\\]*(?:(?:\\[^]|'')[^'\\]*)*'|'[^']*'|\$((?:[\p{L}_][\p{L}\p{N}_]*)?)\$(?:[^]*?\$\3\$|[^]*))|(?:\bu&)?"[^"]*(?:""[^"]*)*"|[\p{L}_][\p{L}\p{N}_$]*|::|=>|\S/giu;
+
+/**
+ * Where the comment that starts here ends, as PostgreSQL reads it: `--` up to
+ * the end of the line, also a single carriage return; and block comments can contain
+ * others. Read in another way, text behind the comment could pass as part of
+ * it, and an encrypted column named there would not be seen.
+ */
+function commentEnd(written: string, start: number): number {
+  if (written[start] === '-') {
+    const length = written.slice(start).search(/[\n\r]/);
+    return length < 0 ? written.length : start + length;
+  }
+  const marks = /\/\*|\*\//g;
+  marks.lastIndex = start;
+  let depth = 0;
+  for (let mark = marks.exec(written); mark; mark = marks.exec(written)) {
+    depth += mark[0] === '/*' ? 1 : -1;
+    if (depth === 0) return marks.lastIndex;
+  }
+  return written.length;
+}
+
+/** The matches of `TOKENS`, without the comments. */
+function* tokensOf(written: string): Generator<RegExpExecArray> {
+  const tokens = new RegExp(TOKENS);
+  for (let match = tokens.exec(written); match; match = tokens.exec(written)) {
+    if (match[1] === undefined) yield match;
+    else tokens.lastIndex = commentEnd(written, match.index);
+  }
+}
 
 /**
  * The words and signs in the text of an SQL object. "?" stands for everything
@@ -227,8 +258,7 @@ function words(chunks: Any[]): string[] {
       })
       .join('');
   const out: string[] = [];
-  for (const [token, comment, literal] of read(chunks).matchAll(TOKENS)) {
-    if (comment !== undefined) continue;
+  for (const [token, , literal] of tokensOf(read(chunks))) {
     if (literal !== undefined) out.push("'");
     else if (/^u&"/i.test(token)) out.push(unicodeName(token));
     else if (token.length > 1 && token.startsWith('"')) {
@@ -1237,9 +1267,12 @@ const AFTER_TABLE =
 /** Whether the first word of these chunks, if there is one, gives the table before it no new name. */
 function keepsName(chunks: Any[]): boolean {
   for (const chunk of flat(chunks)) {
-    // `users "on"`: a name, not the word.
-    if (/^(\s|--[^\n]*\n|\/\*[^]*?\*\/)*"/.test(textOf(chunk) ?? '')) return false;
-    const word = words([chunk]).find((item) => item !== '--');
+    // `users "on"`: a name, not the word. Read token by token: one pattern for
+    // "comments, then a quote" tries every way to divide the text, and 100
+    // characters could stop the process for seconds (denial of service).
+    const [first] = tokensOf(textOf(chunk) ?? '');
+    if (first && /^(u&)?"/i.test(first[0])) return false;
+    const [word] = words([chunk]);
     if (word !== undefined) return AFTER_TABLE.test(word);
   }
   return true;
@@ -1294,7 +1327,7 @@ function isOneSubquery(chunks: Any[]): boolean {
   if (!/^\s*\(/.test(nearText(chunks, 0, 1).text)) return false;
   const written = words(chunks);
   if (written[1] !== '"select' || written.at(-1) !== ')') return false;
-  if (written.some((word) => /^(--|"(union|intersect|except))$/.test(word))) return false;
+  if (written.some((word) => /^"(union|intersect|except)$/.test(word))) return false;
   // A subquery in "from" does not see the tables beside it, "on" not those of later joins.
   if (written.slice(2).some((word) => word === '"select' || word === '"on')) return false;
   const change = (word: string): number => Number(word === '(') - Number(word === ')');
@@ -1675,7 +1708,7 @@ function isOwnName(item: Any): boolean {
     (chunk: Any) => chunk !== undefined && textOf(chunk)?.trim() !== '',
   );
   const isOrder = (chunk: Any): boolean =>
-    /^\s*(asc|desc)?(\s*nulls\s+(first|last))?\s*$/i.test(textOf(chunk) ?? '?');
+    /^(asc|desc)?(\s*nulls\s+(first|last))?$/i.test((textOf(chunk) ?? '?').trim());
   return isOwnName(first) && rest.every(isOrder);
 }
 
