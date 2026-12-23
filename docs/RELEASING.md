@@ -61,7 +61,14 @@ GitHub.
    npx changeset version
    ```
 
-3. On `main`, with a clean checkout, sign in and run the gates:
+   Not on a branch named `release/…`: the `npm-publish` environment accepts
+   those. After the merge, close an open "chore: version packages" pull request:
+   it still holds the plain `1.0.0`, and the workflow does not update it in
+   prerelease mode.
+
+3. On `main`, with a clean checkout and npm 11.15.0 or newer (`npm --version`;
+   Node.js 22 comes with npm 10, which has no `npm stage`), sign in and run the
+   gates:
 
    ```bash
    npm login
@@ -169,13 +176,15 @@ incident, not an ordinary bug.
 
 1. Settings → Environments → New environment `npm-publish` → Required
    reviewers: yourself; Deployment branches: `main` and `release/*`.
-2. Settings → Rules → Rulesets for `main` **and `release/**`** (both can start a
-   release): require a pull request, with a review from code owners, and the
-   status checks `Lint, types, docs, package`, `Coverage, examples, docs
-samples`, `Windows` and `CodeQL`; block force pushes and deletions.
-   While there is one maintainer: GitHub does not let you approve your own pull
-   request, so add "Repository admin" to the bypass list, with "For pull requests
-   only". The bypass skips the status checks too: merge only when they are green.
+2. Settings → Rules → Rulesets → New branch ruleset, named `main`, Active, with
+   an empty bypass list, for the default branch: restrict deletions; block force
+   pushes; require a pull request (0 approvals while there is one maintainer,
+   because GitHub does not let you approve your own; allowed merge method:
+   Squash); require the status checks `Lint, types, docs, package`,
+   `Coverage, examples, docs samples`, `Windows` and `CodeQL`. `CodeQL` fails on
+   a new finding; the job `analyze` only shows that the scan ran. Add
+   `release/**` to the targets before you create the first release branch,
+   because it can start a release too.
 3. Settings → Advanced Security: secret scanning, push protection, Dependabot
    alerts, private vulnerability reporting.
 4. Settings → Actions → General: workflow permissions "Read repository
