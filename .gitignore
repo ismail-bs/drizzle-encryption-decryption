@@ -1,0 +1,23 @@
+# Local only: assistant rules and settings (they hold the publish deny rules)
+CLAUDE.md
+.claude/
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+docs/api/
+*.tgz
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Raw benchmark results (copies live in the notes folder)
+bench/results/
+
+# OS and editor
+.DS_Store
+.idea/
+.vscode/

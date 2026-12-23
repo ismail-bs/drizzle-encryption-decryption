@@ -1,0 +1,72 @@
+[
+  {
+    "column": "text_search",
+    "type": "text",
+    "stored": "dfe1.2cfb54db-7a5b-49c2-a05e-4c7957495a68.637581ac.k1.SKQ7n1cp07FKCPFV8OPwbMQap1wgIixR9Sx6B9vY6T5iFeSWtFWWmppCDjveWcw"
+  },
+  {
+    "column": "text_plain",
+    "type": "text",
+    "stored": "dfe1...k1.8T60P--V7hap4gS_ZLAxZOAoVB0bM4xc4P4uxBf1ir9irHAuuLRKmd-jvnt_Al0"
+  },
+  {
+    "column": "number_search",
+    "type": "number",
+    "stored": "dfe1.c656d31e-51ad-0cd1-57a9-24bbdd332565.637581ac.k1.3SH0BpWopgunVyMlJJGoMRNkgpQtOj2fE2TfMxtgLpiaOA"
+  },
+  {
+    "column": "number_plain",
+    "type": "number",
+    "stored": "dfe1...k1.Tu1MLIM9ydw0rCsDqQ5X0ffxX_-swDjL-usYhwVnQFNxEQ"
+  },
+  {
+    "column": "boolean_search",
+    "type": "boolean",
+    "stored": "dfe1.7d85e6c2-ae63-853b-03a5-9acf9d53456a.637581ac.k1.dRQct_t-xO-MBnfernii0kpgiy4w58B3PQm8coIx"
+  },
+  {
+    "column": "boolean_plain",
+    "type": "boolean",
+    "stored": "dfe1...k1.DmHB6A0lwElT2g1TNljQPbaLO0xbSfKzrB2eCCPc"
+  },
+  {
+    "column": "bigint_search",
+    "type": "bigint",
+    "stored": "dfe1.6cfa2aab-895d-cbbd-d3bc-9d46cef11c70.637581ac.k1.eH6pBTXj69Zl4WToN__MEiNyKeBttAluankiIr-PjEnnSxGagq7TuUcVJu1J5S46Yw"
+  },
+  {
+    "column": "bigint_plain",
+    "type": "bigint",
+    "stored": "dfe1...k1.aut0hBJstVsKOBNDRUe-43JftxPQJE8omVggPTF8Wb9tDY_d53oa3vpntdW2xJc29Q"
+  },
+  {
+    "column": "date_search",
+    "type": "date",
+    "stored": "dfe1.4ef6340b-19eb-89e4-9bb6-5956df862c7f.637581ac.k1._Bz6-M8sxmJEoiUqOnSudpVeR187jeou4Ai1ApD7kB2MyOZFW6Ry1UFosbsaMYwrt7BqMBg"
+  },
+  {
+    "column": "date_plain",
+    "type": "date",
+    "stored": "dfe1...k1.uuoG3P0CEnvXDV5PF7rmUrz__ZxZaVczw34as5Y7-ukKLVBeR1Y6mZ49ZVEv6_UOXYUhMeE"
+  },
+  {
+    "column": "bytes_search",
+    "type": "bytes",
+    "stored": "dfe1.ddd80ab5-9edb-9f98-0455-4d7b037dc40e.637581ac.k1.pOwpWS4jpennnZDjfv1axPRWWGm85u6ZWSG2k_rWQnPK"
+  },
+  {
+    "column": "bytes_plain",
+    "type": "bytes",
+    "stored": "dfe1...k1.PLPrmLDF2AZaotsxo__ma8T2Eg05_JZMrxR3MNVm5EYe"
+  },
+  {
+    "column": "json_plain",
+    "type": "json",
+    "stored": "dfe1...k1.yBJktas_kuqDD0mLJbrmu_PVMf2StwEHA7--YO1g0w8wYv-h6T9aNni7AWtmb1sEXaiITrzO_KzfiudaKHFTzQ"
+  },
+  {
+    "column": "text_plain",
+    "type": "text",
+    "stored": "dfe1...k2.o0qXWoW3CVeb_oQf8f8Lfh2DQnPrxjsMJ0uKTAba3IXdX9aW8pe4mMRlAVPXRQM"
+  }
+]
