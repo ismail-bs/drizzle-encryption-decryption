@@ -1,6 +1,6 @@
 {
   "name": "drizzle-encryption-decryption",
-  "version": "1.0.0-next.0",
+  "version": "1.0.0",
   "description": "Field-level encryption for Drizzle ORM and PostgreSQL: AES-256-GCM columns, exact-match search with a blind index, key rotation, KMS keys. TypeScript, no deps.",
   "keywords": [
     "drizzle",
