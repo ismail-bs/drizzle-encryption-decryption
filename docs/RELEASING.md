@@ -87,8 +87,16 @@ GitHub.
    For a new package npm shows a public placeholder (`0.0.0-stage`). The real
    version stays hidden until step 5.
 
-5. Look at the staged version on npmjs.com (files, README, version), then
-   approve it there with 2FA.
+5. Compare the `shasum` of the output with `npm pack --json` of the same commit,
+   then approve with 2FA, on npmjs.com or with the id of the output:
+
+   ```bash
+   npm stage approve ID
+   ```
+
+   `409 … automated review hasn't finished`: npm still checks the package. Wait
+   some minutes and approve again; do not stage it again.
+
 6. Check it from the registry:
 
    ```bash
@@ -99,22 +107,25 @@ GitHub.
    node scripts/runtimes.mjs --from-registry 1.0.0-next.0
    ```
 
-7. Set up the trusted publisher (see [the checklist](#setup-checklist)).
-8. Try the prerelease in a real application on a staging database.
-9. Leave prerelease mode on a branch, merge, and merge the version pull request
+   `latest` is still the empty placeholder, and `npm install` without `@next`
+   installs that. Announce the package only after step 10.
+
+7. Try the prerelease in a real application on a staging database.
+8. Leave prerelease mode on a branch, merge, and merge the version pull request
    that follows (`1.0.0`):
 
    ```bash
    npx changeset pre exit
    ```
 
+9. Set up the trusted publisher (see [the checklist](#setup-checklist)).
 10. Run the `release` workflow with `1.0.0` and `latest`. Approve on GitHub, then
     on npmjs.com. The workflow waits up to 2 hours for that, tests the
     published version, and makes the tag and the GitHub Release.
 
 A new trusted publisher expires if nothing is published with it within 2 days,
-so do step 10 soon after step 7, or set it up again. Not documented by npm on
-the date above: whether staging a version counts as that first use.
+so do step 10 soon after step 9, or set it up again. Staging a version counts as
+that first use (seen on npmjs.com on 2026-12-19; npm does not document it).
 
 ## Every later release
 
