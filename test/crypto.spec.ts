@@ -260,6 +260,35 @@ describe('value types', () => {
       expect(() => encodeValue(type, value, 't.c')).not.toThrow(/SECRET/);
     }
   });
+  it('asks for the environment variable when a key is missing', () => {
+    for (const key of [undefined, '']) {
+      expect(() => parseKey(key, 'The key "k1"')).toThrow(
+        /^The key "k1" is missing\. Is the environment variable set\? It must be 32 random bytes/,
+      );
+    }
+    expect(() => parseKey('short', 'The key "k1"')).toThrow(/^The key "k1" must be 32 random/);
+  });
+  it('says that the value is wrong, not its type, when the type is right', () => {
+    const message = (type: any, value: unknown) => {
+      try {
+        encodeValue(type, value, 't.c');
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return 'no error';
+    };
+    expect(message('text', 'a\ud800')).toBe(
+      't.c needs a string (valid Unicode), but got one that is not valid.',
+    );
+    expect(message('number', NaN)).toBe(
+      't.c needs a finite number, but got one that is not valid.',
+    );
+    expect(message('date', new Date(NaN))).toBe(
+      't.c needs a valid Date, but got one that is not valid.',
+    );
+    expect(message('text', 5)).toBe('t.c needs a string (valid Unicode), but got number.');
+  });
+
   it('refuses text that is not valid Unicode', () => {
     // UTF-8 cannot hold half a surrogate pair: it would come back changed.
     expect(() => encodeValue('text', 'a\ud800b', 't.c')).toThrow(EncryptionError);

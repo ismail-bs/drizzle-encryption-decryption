@@ -182,6 +182,22 @@ describe('key provider', () => {
     expect(p.current().primaryId).toBe('k2');
   });
 
+  it('is ready once keys are loaded, even if the load after that fails', async () => {
+    let finish!: (keys: unknown) => void;
+    const loads = [
+      () => new Promise((resolve) => (finish = resolve)),
+      () => Promise.reject(new Error('second load')),
+    ];
+    const p = provider(() => loads.shift()!(), { onError() {} });
+    await Promise.resolve();
+    const refreshed = expect(p.refresh()).rejects.toThrow('second load');
+    const ready = p.ready();
+    finish([K1]);
+    await refreshed;
+    await expect(ready).resolves.toBeUndefined();
+    expect(p.loaded).toBe(true);
+  });
+
   it('accepts a list of keys, and an error handler that throws', async () => {
     const p = provider(async () => [K1]);
     await p.ready();

@@ -124,7 +124,7 @@ jobs:
           node-version: 24
           cache: yarn
       - run: yarn install --frozen-lockfile --ignore-scripts
-      - run: npx vitest run ordinary refused names maintenance random shapes net
+      - run: npx vitest run ordinary refused names reserved maintenance existing-data random shapes levels net
         env:
           DFE_DRIZZLE: ${{ matrix.drizzle }}
           DFE_DRIVER: ${{ matrix.driver }}

@@ -23,8 +23,9 @@ const NODES = ['20', '22', '24', '26'];
 const OLDER = ['0.45.2', '0.45.3'];
 const DRIVERS = ['pg', 'postgres-js', 'pg-proxy'];
 const PARALLEL = 3;
-// A run takes about 20 seconds. An endless loop in the code must not block the matrix.
-const LIMIT_MS = 5 * 60_000;
+// A run takes about 20 seconds, or 2 minutes with Neon's WebSocket driver, and more on a
+// busy computer. An endless loop in the code must not block the matrix.
+const LIMIT_MS = 15 * 60_000;
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : '';
 const root = join(import.meta.dirname, '..');
@@ -122,9 +123,12 @@ const DATABASE_SPECS = [
   'ordinary',
   'refused',
   'names',
+  'reserved',
   'maintenance',
+  'existing-data',
   'random',
   'shapes',
+  'levels',
   'net',
 ].map((n) => `test/${n}.spec.ts`);
 

@@ -143,7 +143,10 @@ export function parseKey(key: unknown, label: string): Buffer {
   }
   if (bytes?.length !== KEY_LENGTH) {
     throw new EncryptionConfigError(
-      `${label} must be 32 random bytes: a Buffer, 64 hex characters, or base64. ` +
+      (key === undefined || key === ''
+        ? `${label} is missing. Is the environment variable set? It `
+        : `${label} `) +
+        'must be 32 random bytes: a Buffer, 64 hex characters, or base64. ' +
         'Create one with generateKey() or "npx drizzle-encryption-decryption generate-key".',
     );
   }

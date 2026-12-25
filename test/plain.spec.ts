@@ -215,7 +215,7 @@ it('nested counts do not take exponential time', () => {
       .from(t.users)
       .where(gt(guarded.$count(query), 0));
   }
-  const start = performance.now();
+  const start = process.cpuUsage();
   query.toSQL();
-  expect(performance.now() - start).toBeLessThan(1000);
+  expect(process.cpuUsage(start).user / 1000).toBeLessThan(1000);
 });

@@ -3,8 +3,6 @@ coverage/
 docs/api/
 node_modules/
 CHANGELOG.md
-.claude/
-CLAUDE.md
 bench/results/
 
 yarn.lock

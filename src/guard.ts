@@ -139,7 +139,9 @@ const MESSAGES = {
     'An encrypted column can only be selected, checked for null, counted, and searched with eq, ne, ' +
     'inArray or notInArray. It cannot be sorted, matched with like, compared with < or >, or used in ' +
     'other SQL',
-  search: 'This column cannot be searched. Define it with "searchable: true"',
+  search:
+    'This column cannot be searched. Define it with "searchable: true", and run reencrypt() if the ' +
+    'table has data',
   value: 'An encrypted column can only be compared with a value or with the same column',
   subquery: 'A subquery that returns an encrypted column cannot be used as a value',
   neighbour:
@@ -202,8 +204,44 @@ const plainText = (chunk: Any): string | undefined => {
  * literal ends it here and starts another one: the same result, and no
  * repeated group that runs out of stack.
  */
-const TOKENS =
-  /(--|\/\*)|(\be'[^'\\]*(?:(?:\\[^]|'')[^'\\]*)*'|'[^']*'|\$((?:[\p{L}_][\p{L}\p{N}_]*)?)\$(?:[^]*?\$\3\$|[^]*))|(?:\bu&)?"[^"]*(?:""[^"]*)*"|[\p{L}_][\p{L}\p{N}_$]*|::|=>|\S/giu;
+const tokens = (first: string, next: string): RegExp =>
+  new RegExp(
+    String.raw`(--|\/\*)|(\be'[^'\\]*(?:(?:\\[^]|'')[^'\\]*)*'|'[^']*'|\$((?:[${first}][${next}]*)?)\$(?:[^]*?\$\3\$|[^]*))|(?:\bu&)?"[^"]*(?:""[^"]*)*"|[${first}][${next}$]*|::|=>|\S`,
+    'giu',
+  );
+
+/** A way to read SQL text: what a name can start with and go on with, and how it is made small. */
+interface Reading {
+  tokens: RegExp;
+  isName: RegExp;
+  lower: (name: string) => string;
+}
+const reading = (first: string, next: string, lower: Reading['lower']): Reading => ({
+  tokens: tokens(first, next),
+  isName: new RegExp(`^[${first}]`, 'iu'),
+  lower,
+});
+const toLower = (name: string): string => name.toLowerCase();
+
+/**
+ * Names end at everything that is not a letter or digit, and capitals never
+ * matter. For names in English letters PostgreSQL does the same.
+ */
+const CAREFUL = reading(String.raw`\p{L}_`, String.raw`\p{L}\p{N}_`, toLower);
+/**
+ * The other ways to read text that has more than ASCII in it. PostgreSQL takes
+ * every such character as part of a name, also the vowel signs of নাম, an emoji
+ * or a wide space, and makes only A to Z small. That alone is not enough: with
+ * a pasted “email” or a space of no width behind the name, the column does not
+ * exist, but the value beside it would be sent and be in the log of the server.
+ * So the text is refused if any way to read it finds an encrypted column.
+ */
+const WITH_MARKS = reading(String.raw`\p{L}_`, String.raw`\p{L}\p{M}\p{N}_`, toLower);
+const AS_POSTGRES = reading(
+  String.raw`a-z_\u0080-\u{10ffff}`,
+  String.raw`\w\u0080-\u{10ffff}`,
+  (name) => name.replace(/[A-Z]+/g, toLower),
+);
 
 /**
  * Where the comment that starts here ends, as PostgreSQL reads it: `--` up to
@@ -226,14 +264,56 @@ function commentEnd(written: string, start: number): number {
   return written.length;
 }
 
-/** The matches of `TOKENS`, without the comments. */
-function* tokensOf(written: string): Generator<RegExpExecArray> {
-  const tokens = new RegExp(TOKENS);
+/** Whether a text is one closed block comment, with nothing but space around it. */
+function isBlockComment(written: string): boolean {
+  const start = written.search(/[^ \t\n\r\f]/);
+  if (!written.startsWith('/*', start)) return false;
+  // With one more character, the end of an open comment is behind the text.
+  const end = commentEnd(`${written} `, start);
+  return end <= written.length && /^[ \t\n\r\f]*$/.test(written.slice(end));
+}
+
+/** The matches of {@link tokens}, without the comments. */
+function* tokensOf(written: string, by = CAREFUL): Generator<RegExpExecArray> {
+  const tokens = new RegExp(by.tokens);
   for (let match = tokens.exec(written); match; match = tokens.exec(written)) {
     if (match[1] === undefined) yield match;
     else tokens.lastIndex = commentEnd(written, match.index);
   }
 }
+
+/**
+ * Words that PostgreSQL never reads as a column unless they have quotes or a
+ * dot in front: `desc`, and those that are a value of their own (`user` is the
+ * name of the database user).
+ */
+export const NEVER_COLUMNS: ReadonlySet<string> = new Set([
+  'desc',
+  'user',
+  'current_user',
+  'session_user',
+  'current_role',
+  'current_catalog',
+  'current_date',
+  'current_time',
+  'current_timestamp',
+  'localtime',
+  'localtimestamp',
+]);
+
+/** What a list of {@link words} does not show, by the place of the word. */
+interface Notes {
+  /** One of {@link NEVER_COLUMNS} without quotes. */
+  unquoted: Set<number>;
+  /** A name in quotes: `"from"` is a column, and starts no list of tables. */
+  quoted: Set<number>;
+  /** `${table}`, which is "?" in the list: the names of its columns. */
+  tables: Map<number, Set<string>>;
+}
+/** A list made from another one must copy them, see {@link withoutFields}. */
+const notesOf = new WeakMap<string[], Notes>();
+const isUnquoted = (written: string[], i: number): boolean =>
+  notesOf.get(written)?.unquoted.has(i) === true;
 
 /**
  * The words and signs in the text of an SQL object. "?" stands for everything
@@ -242,7 +322,11 @@ function* tokensOf(written: string): Generator<RegExpExecArray> {
  * PostgreSQL reads them, with a quote in front: `Email` is `"email`, and
  * `"Email"` is `"Email`.
  */
-function words(chunks: Any[]): string[] {
+const words = (chunks: Any[]): string[] => readings(chunks, [CAREFUL])[0];
+
+/** {@link words}, in every way to read the text: one if it is ASCII. */
+function readings(chunks: Any[], ways = [CAREFUL, WITH_MARKS, AS_POSTGRES]): string[][] {
+  const tables: Any[] = [];
   const read = (list: Any[]): string =>
     list
       .map((chunk, index) => {
@@ -252,20 +336,34 @@ function words(chunks: Any[]): string[] {
         if (is(chunk, Table) && /^\s*\./.test(textOf(list[index + 1]) ?? '')) {
           return ` "${tableName(chunk).name.replace(/"/g, '""')}"`;
         }
+        // PostgreSQL has no names with a NUL character, so this cannot be one.
+        if (is(chunk, Table)) return ` "\0${tables.push(chunk) - 1}" `;
         if (!is(chunk, SQL)) return plainText(chunk) ?? ' ? ';
         const isOther = statements.has(chunk) || excludedColumns.has(chunk);
         return isOther ? ' ? ' : read((chunk as Any).queryChunks);
       })
       .join('');
-  const out: string[] = [];
-  for (const [token, , literal] of tokensOf(read(chunks))) {
-    if (literal !== undefined) out.push("'");
-    else if (/^u&"/i.test(token)) out.push(unicodeName(token));
-    else if (token.length > 1 && token.startsWith('"')) {
-      out.push(token.slice(0, -1).replace(/""/g, '"'));
-    } else out.push(/^[\p{L}_]/u.test(token) ? `"${token.toLowerCase()}` : token);
-  }
-  return out;
+  const written = read(chunks);
+  const isAscii = !/[^\0-\x7f]/.test(written);
+  return (isAscii ? ways.slice(0, 1) : ways).map((way) => {
+    const out: string[] = [];
+    const notes: Notes = { unquoted: new Set(), quoted: new Set(), tables: new Map() };
+    for (const [token, , literal] of tokensOf(written, way)) {
+      const table = token.startsWith('"\0') ? tables[Number(token.slice(2, -1))] : undefined;
+      if (NEVER_COLUMNS.has(token.toLowerCase())) notes.unquoted.add(out.length);
+      if (table) {
+        notes.tables.set(out.length, new Set(columnNames(table)));
+        out.push('?');
+      } else if (literal !== undefined) out.push("'");
+      else if (/^(u&)?"[^]/i.test(token)) {
+        notes.quoted.add(out.length);
+        const isUnicode = !token.startsWith('"');
+        out.push(isUnicode ? unicodeName(token) : token.slice(0, -1).replace(/""/g, '"'));
+      } else out.push(way.isName.test(token) ? `"${way.lower(token)}` : token);
+    }
+    notesOf.set(out, notes);
+    return out;
+  });
 }
 
 /** `U&"em\0061il"` is the name "email". */
@@ -278,15 +376,27 @@ const unicodeName = (token: string): string =>
       return code <= 0x10ffff ? String.fromCodePoint(code) : '';
     });
 
-/** {@link words}, read when a query with encrypted columns needs them. */
-type Words = () => string[];
-const wordsLater = (chunks: Any[]): Words => later(() => words(chunks));
+/** The {@link readings} of a text, made when a query with encrypted columns needs them. */
+type Words = () => string[][];
+const wordsLater = (chunks: Any[]): Words => later(() => readings(chunks));
 
 /** Runs `read` when the result is needed for the first time, and only once. */
 function later<T>(read: () => T): () => T {
   let done: { value: T } | undefined;
   return () => (done ??= { value: read() }).value;
 }
+
+/**
+ * Whether the word at `i` is the `desc` of an "order by", as Drizzle's `desc()`
+ * writes it: `${column} desc`, `max(${column}) desc nulls last`. Anywhere else
+ * it would be an error in PostgreSQL, but a value beside it would have been
+ * sent by then: `lower(desc) = ${value}`, `insert into items (id, desc) …`.
+ */
+const isDirection = (written: string[], i: number): boolean =>
+  written[i] === '"desc' &&
+  isUnquoted(written, i) &&
+  ['?', ')', ']'].includes(written[i - 1]) &&
+  [undefined, ',', ')', '"nulls'].includes(written[i + 1]);
 
 /**
  * The name of a column of this source that the text has in it, if any. Not
@@ -296,7 +406,8 @@ function later<T>(read: () => T): () => T {
  * `nulls last`. Also not counted, because they are right: `email is null` and
  * `count(email)`. `qualified`: only names with this table in front count, since
  * the text is inside a subquery with tables of its own. `own`: the columns of
- * those tables, if they are known; any other name comes from outside.
+ * those tables, if they are known; any other name comes from outside, unless
+ * the text has a table of its own for it, see {@link hasOwnTable}.
  */
 function columnInText(
   written: string[],
@@ -307,6 +418,7 @@ function columnInText(
   for (let i = 0; i < written.length; i++) {
     const name = written[i].slice(1);
     if (!written[i].startsWith('"') || !name || !source.outputs?.has(name)) continue;
+    if (isDirection(written, i)) continue;
     const row = `"${source.name}`;
     // `email(users)` and `(users).email` are the column as well.
     if (written[i + 1] === '(' && written[i + 2] === row && written[i + 3] === ')') return name;
@@ -317,9 +429,12 @@ function columnInText(
     const table = written[i - 2];
     if (before === '(' && table === '"extract') continue;
     const hasTable = before === '.' && table?.startsWith('"') === true;
-    if (hasTable ? table.slice(1) !== source.name : qualified && (!own || own.has(name))) continue;
+    if (hasTable && table.slice(1) !== source.name) continue;
+    if (!hasTable && qualified && (!own || own.has(name) || hasOwnTable(written, i))) continue;
     if (hasTable && isOtherSchema(written, i - 2, source)) continue;
-    if (!isNullTest(written, hasTable ? i - 3 : i - 1, i + 1)) return name;
+    // `user is null` asks about the database user, whatever the column holds.
+    const isOther = before !== '.' && isUnquoted(written, i);
+    if (isOther || !isNullTest(written, hasTable ? i - 3 : i - 1, i + 1)) return name;
   }
   return undefined;
 }
@@ -346,10 +461,181 @@ function openBefore(written: string[], i: number): number {
   return -1;
 }
 
+/** What stands between one pair of parentheses, or outside of all, without what is in others there. */
+interface Part {
+  /** The part around it whose tables it sees. Not the one it is a table of: that needs "lateral". */
+  outside?: Part;
+  /** The place of the parenthesis, or -1. */
+  start: number;
+  /** The columns of the tables that it reads. Undefined: it reads none. */
+  columns?: Set<string>;
+  /** Whether it reads something else than a `${table}`: a name in the text, a subquery. */
+  isUnknown?: boolean;
+  /** Whether a comma here starts the next table. */
+  inFrom?: boolean;
+  /** Whether it is a select after "union". */
+  isUnion?: boolean;
+  /** The names that its fields get: `sum(size) as total`. */
+  fields?: Set<string>;
+  /** Whether this is in its "order by" or "group by". */
+  isSorting?: boolean;
+}
+interface Parts {
+  /** The part that each word stands in. */
+  at: Part[];
+  /** Names that are no column: a new name for what is before them. */
+  labels: Set<number>;
+  /** Names that are a whole item of "order by", "group by" or "distinct on". */
+  items: Set<number>;
+  /** Whether the text has any "from" of its own, also one that is perhaps only a name. */
+  hasFrom: boolean;
+}
+const partsOf = new WeakMap<string[], Parts>();
+
 /** Whether the word "from" here belongs to a table, and not to `is distinct from` or `extract(year from`. */
-const isTableFrom = (written: string[], i: number): boolean =>
+const isTableFrom = (written: string[], i: number, start: number): boolean =>
   !(written[i - 1] === '"distinct' && /^"(is|not)$/.test(written[i - 2] ?? '')) &&
-  !/^"(extract|trim|substring|overlay)$/.test(written[openBefore(written, i) - 1] ?? '');
+  !/^"(extract|trim|substring|overlay)$/.test(written[start - 1] ?? '');
+
+/** One pass, because a text can be long. */
+function partsIn(written: string[]): Parts {
+  const done = partsOf.get(written);
+  if (done) return done;
+  const { tables, quoted } = notesOf.get(written) ?? {};
+  const out: Part[] = [];
+  const labels = new Set<number>();
+  const items = new Set<number>();
+  let hasFrom = false;
+  const open: Part[] = [{ start: -1 }];
+  /** The part that ended with the word before this one. */
+  let ended: Part | undefined;
+  /** Whether a table comes next. */
+  let isNext = false;
+  written.forEach((name, i) => {
+    const part = open.at(-1)!;
+    const word = quoted?.has(i) ? '' : name;
+    const last = ended;
+    ended = undefined;
+    if (name === '"from' && isTableFrom(written, i, part.start)) hasFrom = true;
+    if (name.startsWith('"') && !KEYWORDS.has(word.slice(1))) {
+      const isField = !part.columns && !part.inFrom;
+      const isNew = written[i - 1] === '"as' && !quoted?.has(i - 1);
+      // `items.size total` and `sum(size) total`, but not `distinct on (id) total`
+      // or `id operator(pg_catalog.=) total`.
+      const isLabel =
+        (written[i - 1]?.startsWith('"') && written[i - 2] === '.') ||
+        (last !== undefined && !/^"(on|operator)$/.test(written[last.start - 1] ?? ''));
+      if (isLabel) labels.add(i);
+      if (isField && (isNew || isLabel)) (part.fields ??= new Set()).add(name.slice(1));
+      if (isItem(written, i, part)) items.add(i);
+    }
+    if (isNext && word === '"only') return void out.push(part);
+    // `from (users u join …)`: these tables are those of this part.
+    if (isNext && word === '(' && !/^"(select|with|values|table)$/.test(written[i + 1] ?? '')) {
+      open.push(part);
+      return void out.push(part);
+    }
+    if (isNext) {
+      part.columns ??= new Set();
+      const columns = tables?.get(i);
+      if (columns) for (const name of columns) part.columns.add(name);
+      else part.isUnknown = true;
+    }
+    if (word === '(') {
+      // `from ${contacts} as c(id, name)` gives the columns new names.
+      const table = written[i - 2] === '"as' ? i - 3 : i - 2;
+      if (part.inFrom && !isNext && tables?.has(table)) part.isUnknown = true;
+      open.push({ start: i, outside: isNext ? part.outside : part });
+    } else if (word === ')' && open.length > 1) ended = open.pop();
+    isNext = false;
+    if (word === '"from') {
+      isNext = isTableFrom(written, i, part.start);
+      if (isNext) part.inFrom = true;
+    } else if (word === '"by') {
+      part.isSorting = /^"(order|group)$/.test(written[i - 1] ?? '');
+    } else if (/^"(join|into)$/.test(word)) isNext = true;
+    // Not `for update skip locked`, nor `order by id using <`.
+    else if (word === '"update') isNext = i === part.start + 1;
+    else if (word === '"using') isNext = part.inFrom === true && written[i + 1] !== '(';
+    else if (word === ',') isNext = part.inFrom === true;
+    else if (/^"(union|intersect|except)$/.test(word)) {
+      // The next select does not see the tables of this one.
+      const { start, outside } = part;
+      open[open.length - 1] = { start, outside, isUnion: true };
+    } else if (word === '"order' && part.isUnion) {
+      // It sorts all of them, and can only name their fields.
+      const { start, outside } = part;
+      open[open.length - 1] = { start, outside, isUnknown: true };
+    } else if (
+      /^"(where|group|having|window|order|limit|offset|fetch|for|set|select)$/.test(word)
+    ) {
+      part.inFrom = false;
+      part.isSorting = false;
+    }
+    out.push(part);
+  });
+  const parts = { at: out, labels, items, hasFrom };
+  partsOf.set(written, parts);
+  return parts;
+}
+
+/**
+ * Whether the name at `i` stands alone in "order by", "group by" or "distinct
+ * on". Only there PostgreSQL looks at the names of the fields. In an expression,
+ * such as `total::text` or `total = 1`, it takes a column, if need be from outside.
+ */
+function isItem(written: string[], i: number, part: Part): boolean {
+  const before = written[i - 1];
+  const after = written[i + 1];
+  if (written[part.start - 1] === '"on' && written[part.start - 2] === '"distinct') {
+    return (before === '(' || before === ',') && (after === ')' || after === ',');
+  }
+  const isStart = before === '"by' || before === ',';
+  return (
+    part.isSorting === true &&
+    isStart &&
+    (after === undefined ||
+      /^([),]|"(asc|desc|nulls|using|limit|offset|fetch|for|having|order|window|union|intersect|except))$/.test(
+        after,
+      ))
+  );
+}
+
+/** Words of SQL that are no column without quotes, and no value either. */
+export const KEYWORDS: ReadonlySet<string> = new Set(
+  (
+    'all and any as asc case desc distinct else end except fetch for from group having in ' +
+    'intersect into limit not null offset on only or order select table then to union using when ' +
+    'where window with'
+  ).split(' '),
+);
+
+/**
+ * Whether the bare name at `i` can be a column of a table that the text reads
+ * itself, where the name sees it: in `email = 'x' and exists (select 1 from c)`
+ * it cannot. Of a table that is only a name in the text nobody knows the columns.
+ * Never in text without a "from": whatever else looks like a table there, such
+ * as a word after "update", must not stop the check of a name.
+ */
+function hasOwnTable(written: string[], i: number): boolean {
+  const { at, labels, items, hasFrom } = partsIn(written);
+  if (!hasFrom) return false;
+  const name = written[i].slice(1);
+  // No column at all: `from ${contacts} email`, `order by id desc limit 1`.
+  const notes = notesOf.get(written);
+  if (notes?.tables.has(i - 1) || labels.has(i)) return true;
+  // `(jsonb_each(data)).value`: a field of what is in the parentheses.
+  if (written[i - 1] === '.' && written[i - 2] === ')') return true;
+  if (KEYWORDS.has(name) && !notes?.quoted.has(i) && written[i - 1] !== '.') return true;
+  if (items.has(i)) {
+    const isDistinctOn = written[at[i].start - 1] === '"on';
+    if ((isDistinctOn ? at[i].outside : at[i])?.fields?.has(name)) return true;
+  }
+  for (let part: Part | undefined = at[i]; part; part = part.outside) {
+    if (part.isUnknown || part.columns?.has(name)) return true;
+  }
+  return false;
+}
 
 /** Where the text itself reads this table: `from users`, `join public.users`, `from orders, users`. */
 const placesOf = (written: string[], name: string): number[] =>
@@ -502,7 +788,10 @@ interface Source extends TableName {
   inText?: boolean;
 }
 
-/** SQL text of a subquery. `own`: all columns of the tables there, if they are known. */
+/**
+ * SQL text of a subquery. `own`: all columns of the tables there, if they are
+ * known, without those that the text reads itself.
+ */
 interface InnerText {
   text: Words;
   own: () => Set<string> | undefined;
@@ -520,18 +809,36 @@ interface InnerText {
  */
 function withoutFields(written: string[], names: Statement['names']): string[] {
   const items: string[][] = [[]];
+  const starts = [0];
   let depth = 0;
-  for (const word of written) {
+  for (const [i, word] of written.entries()) {
     if (word === '(' || word === '[') depth++;
     if (word === ')' || word === ']') depth--;
-    if (word === ',' && depth === 0) items.push([]);
-    else items.at(-1)!.push(word);
+    if (word === ',' && depth === 0) {
+      items.push([]);
+      starts.push(i + 1);
+    } else items.at(-1)!.push(word);
   }
   const isField = ([name, ...rest]: string[]): boolean =>
     name?.startsWith('"') &&
     names.includes(name.slice(1)) &&
     /^("asc|"desc)?( ?"nulls "(first|last))?$/.test(rest.join(' '));
-  return items.filter((item) => !isField(item)).flatMap((item) => [',', ...item]);
+  const out: string[] = [];
+  const old = notesOf.get(written);
+  const notes: Notes = { unquoted: new Set(), quoted: new Set(), tables: new Map() };
+  for (const [index, item] of items.entries()) {
+    if (isField(item)) continue;
+    out.push(',');
+    for (const [i, word] of item.entries()) {
+      const columns = old?.tables.get(starts[index] + i);
+      if (columns) notes.tables.set(out.length, columns);
+      if (old?.unquoted.has(starts[index] + i)) notes.unquoted.add(out.length);
+      if (old?.quoted.has(starts[index] + i)) notes.quoted.add(out.length);
+      out.push(word);
+    }
+  }
+  notesOf.set(out, notes);
+  return out;
 }
 
 /** One level of a relational query: a table, and what Drizzle calls it there. */
@@ -623,16 +930,12 @@ class Scope {
       text,
       own: later(() => {
         const inner = innerOwn();
-        // A text with a "from" of its own can have tables that are not known here.
-        const isFrom = (word: string, i: number, all: string[]): boolean =>
-          word === '"from' && isTableFrom(all, i);
-        if (!own() || !inner || text().some(isFrom)) return undefined;
-        return new Set([...own()!, ...inner]);
+        return own() && inner ? new Set([...own()!, ...inner]) : undefined;
       }),
     });
     return [
       ...this.texts.map((text) => {
-        const read = () => withoutFields(text(), names);
+        const read = () => text().map((written) => withoutFields(written, names));
         return outside(this.itemTexts.has(text) ? later(read) : text, () => []);
       }),
       // A subquery in "from" does not see the tables beside it, but those
@@ -656,7 +959,7 @@ class Scope {
     const check = (written: string[], qualified: boolean, own?: Set<string>): void => {
       const name = columnInText(written, source, qualified, own);
       if (name !== undefined) refuse(`${MESSAGES.text} ("${name}")`);
-      const hides = isColumn || own?.has(source.name) === true;
+      const hides = isColumn || (own?.has(source.name) === true && !partsIn(written).hasFrom);
       if (rowInText(written, source, hides)) refuse(MESSAGES.table);
       for (const { alias, inside } of aliasesOf(written, source)) {
         const column = columnInText(inside, { ...source, ...plainName(alias) }, true);
@@ -664,15 +967,19 @@ class Scope {
       }
     };
     for (const text of this.texts) {
-      if (!onlyIfRead || readsTable(text(), source.name)) check(text(), false);
+      for (const written of text()) {
+        if (!onlyIfRead || readsTable(written, source.name)) check(written, false);
+      }
     }
     for (const { text, own, blind } of this.innerTexts) {
-      const reads = readsTable(text(), source.name);
-      if (reads || !(blind || onlyIfRead)) check(text(), !reads, own());
-      else if (blind && !onlyIfRead && own()) {
-        const outputs = new Map([...source.outputs].filter(([name]) => !own()!.has(name)));
-        const name = columnInText(text(), { ...source, outputs }, true, own());
-        if (name !== undefined) elsewhere.push(name);
+      for (const written of text()) {
+        const reads = readsTable(written, source.name);
+        if (reads || !(blind || onlyIfRead)) check(written, !reads, own());
+        else if (blind && !onlyIfRead && own()) {
+          const outputs = new Map([...source.outputs].filter(([name]) => !own()!.has(name)));
+          const name = columnInText(written, { ...source, outputs }, true, own());
+          if (name !== undefined) elsewhere.push(name);
+        }
       }
     }
     return elsewhere;
@@ -910,7 +1217,10 @@ function checkTextTables(chunks: Any[], written: Words): void {
     is(chunk, Placeholder) ||
     !(isWrapper(chunk) || plainText(chunk) !== undefined);
   if (!flat(chunks).some(isValue)) return;
-  const list = written();
+  for (const list of written()) checkTextTablesIn(list);
+}
+
+function checkTextTablesIn(list: string[]): void {
   list.forEach((word, i) => {
     // Also `from ((users u join …`.
     let before = i;
@@ -1146,7 +1456,7 @@ function searchParams(info: Info, given: Any): SQL[] | undefined {
 // as in `email = $1 || 'x'`.
 const STARTS = /(^|[(,]|\b(and|or|not|where|on|when|then|else|having|select|by))\s*$/i;
 const ENDS =
-  /^\s*($|[),;]|(and|or|then|else|end|when|is|as|asc|desc|nulls|group|order|limit|returning)\b)/i;
+  /^\s*($|[),;]|(and|or|then|else|end|when|is|as|asc|desc|nulls|group|order|limit|offset|returning)\b)/i;
 
 /** SQL that begins or ends with a comparison made here, without parentheses around it. */
 const openEdges = new WeakMap<object, { start: boolean; end: boolean }>();
@@ -1169,7 +1479,9 @@ function nearText(chunks: Any[], index: number, step: 1 | -1): { text: string; e
       piece = nearText(inner, step === 1 ? 0 : inner.length - 1, step).text;
     }
     piece ??= '?';
-    // A comment could hide anything.
+    // A comment could hide anything. One that is a whole piece hides nothing:
+    // 1.0 writes the "comment" of a query so, directly after "where".
+    if (step === 1 && isBlockComment(piece)) continue;
     if (/--|\/\*|\*\//.test(piece)) piece = '?';
     out = step === 1 ? out + piece : piece + out;
     if (piece.trim() !== '') return { text: out, edge: false };
@@ -1277,6 +1589,16 @@ function keepsName(chunks: Any[]): boolean {
   }
   return true;
 }
+
+/**
+ * Whether this is SQL with a table and nothing else in it. That is only a
+ * way to get its name (drizzle-seed 1.0 does it); as a query it is an error.
+ */
+const isTableName = (node: Any): boolean => {
+  const chunks = is(node, SQL) ? (node as Any).queryChunks : [];
+  const parts = chunks.filter((chunk: Any) => chunk !== undefined && textOf(chunk) !== '');
+  return parts.length === 1 && is(parts[0], Table);
+};
 
 const isSource = (chunk: Any): boolean =>
   is(chunk, Table) || is(chunk, View) || is(chunk, Subquery);
@@ -2483,6 +2805,7 @@ function patch(prototype: Any): void {
       shared.used = true;
       // Index expressions of drizzle-kit: no values, nothing is run.
       if (invokeSource !== undefined) return original(node, invokeSource);
+      if (isTableName(node)) return original(node);
       const outer = scope;
       scope = new Scope();
       try {
@@ -2553,7 +2876,11 @@ function patch(prototype: Any): void {
       if (config.select) {
         const given = values.getSQL();
         const found = known(given, true);
-        if (hasEncrypted(target)) refuse('insert ... select into a table with encrypted columns');
+        if (hasEncrypted(target))
+          refuse(
+            'insert ... select into a table with encrypted columns is not supported. Read the rows, then ' +
+              'insert them',
+          );
         if (found?.outputs.some(isSecret)) refuse(MESSAGES.subquery);
         const node = found?.node ?? checkSql(given);
         const from = values;

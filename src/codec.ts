@@ -94,7 +94,9 @@ export function encodeValue(type: ValueType, value: unknown, context: string): B
   const body = codec.encode(value);
   if (body === undefined) {
     // Names the type only: the value itself must not reach a log.
-    const got = value === null ? 'null' : value instanceof Date ? 'this Date' : typeof value;
+    const kind = value === null ? 'null' : value instanceof Date ? 'date' : typeof value;
+    const right = kind === (type === 'text' ? 'string' : type);
+    const got = right ? 'one that is not valid' : kind;
     throw new EncryptionError(`${context} needs ${codec.expects}, but got ${got}.`);
   }
   return Buffer.concat([Buffer.from(codec.tag), Buffer.from(body as Uint8Array)]);
