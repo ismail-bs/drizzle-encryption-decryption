@@ -83,7 +83,7 @@ A key is 32 random bytes: base64 (as `generate-key` prints it), 64 hex character
 - `searchKey` makes the hashes for searching. You need it only for `searchable` columns.
 - Pass functions, as above, and the keys are read when the first value is encrypted. `drizzle-kit` can then load your schema without any keys.
 
-Keep keys in a secret manager or in environment variables, never in code, and back them up **apart from the database**. Without the encryption key the data is lost. (A lost search key is not: set a new one and run `reencrypt()`.)
+Keep keys in a secret manager or in environment variables, never in code, and back them up **apart from the database**. Without the encryption key the data is lost. (A lost search key is not: set a new one and run `reencrypt()`. Until that has finished, searches do not find the old values, so stop the application meanwhile.)
 
 ## Column types
 
@@ -103,17 +103,17 @@ Keep keys in a secret manager or in environment variables, never in code, and ba
 
 ## What you can search by
 
-| Query on a `searchable` column                                                                  |                         |
-| ----------------------------------------------------------------------------------------------- | ----------------------- |
-| `eq`, `ne`, `inArray`, `notInArray` with values or placeholders                                 | works, `eq` on an index |
-| `eq(a.email, b.email)` for two aliases of the same column, `inArray(users.email, subquery)`     | works                   |
-| `` sql`${users.email} = ${value}` ``                                                            | works                   |
-| `where: { email: { eq: value } }` in relational queries                                         | works                   |
-| `groupBy(users.email)`, `countDistinct(users.email)`, `selectDistinctOn([users.email])`         | works                   |
-| **Query on any encrypted column**                                                               |                         |
-| `isNull`, `isNotNull`, `count(users.email)`, selecting, `returning`, views, subqueries, CTEs    | works                   |
-| `like`, `ilike`, `gt`, `lt`, `between`, `orderBy`, `min`, `max`, `distinct`, `union`, functions | clear error             |
-| Joining two different encrypted columns                                                         | clear error             |
+| Query on a `searchable` column                                                                  |                                                              |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `eq`, `ne`, `inArray`, `notInArray` with values or placeholders                                 | works, `eq` on an index                                      |
+| `eq(a.email, b.email)` for two aliases of the same column, `inArray(users.email, subquery)`     | works                                                        |
+| `` sql`${users.email} = ${value}` ``                                                            | works                                                        |
+| `where: { email: { eq: value } }` in relational queries                                         | works                                                        |
+| `groupBy(users.email)`, `countDistinct(users.email)`, `selectDistinctOn([users.email])`         | works, but to select the email itself use `selectDistinctOn` |
+| **Query on any encrypted column**                                                               |                                                              |
+| `isNull`, `isNotNull`, `count(users.email)`, selecting, `returning`, views, subqueries, CTEs    | works                                                        |
+| `like`, `ilike`, `gt`, `lt`, `between`, `orderBy`, `min`, `max`, `distinct`, `union`, functions | clear error                                                  |
+| Joining two different encrypted columns                                                         | clear error                                                  |
 
 An error comes from `UnsupportedQueryError`, before anything is sent to the database. All supported and refused queries: [docs/QUERYING.md](docs/QUERYING.md).
 
@@ -164,11 +164,27 @@ const people = pgTable('people', {
 });
 ```
 
-`eq(people.email, 'ADA@example.com')` now finds `ada@example.com`, and a unique index treats them as the same. After changing `normalize` on a table with data, run `reencrypt()`.
+`eq(people.email, 'ADA@example.com')` now finds `ada@example.com`, and a unique index treats them as the same.
+
+**To add or change `normalize` on a table with data, stop the application first.** Until `reencrypt()` has finished, `eq` misses rows, `ne` and `notInArray` match too many, and a unique index lets duplicates in, all without an error. So:
+
+1. Stop everything that uses the table.
+2. Deploy the new setting everywhere, and run `reencrypt(db, people)`. With a unique index it stops at a value that is now equal to another one; `error.primaryKey` names the row. Correct that row and run it again.
+3. Check that `(await reencrypt(db, people, { dryRun: true })).updated` is 0. `encryptionStatus()` does not show this change.
+4. Start the application.
 
 ## Encrypt an existing column
 
-Add an encrypted column next to the readable one, let the application write both, copy the old values in small steps, switch to the new column, and drop the old one. A complete script: [examples/existing-table.mjs](examples/existing-table.mjs).
+Do not change the type of the column itself: PostgreSQL cannot encrypt the values that are in it. Add a second column and move over in steps. Deploy each step **everywhere** before the next one:
+
+1. Add the encrypted column, without `notNull()`, and under a new name in the schema, such as `emailEncrypted`. If it is called `email` at once, existing searches look in the empty column and find nothing.
+2. Write both columns. Still read and search the old one.
+3. Copy the old values in small steps, until the two columns are the same in every row. Do not start while a server still writes only the old column: the new one would keep an old value.
+4. Add `notNull()` to the new column if the old one had it. Read and search the new column, and still write both.
+5. Drop the `NOT NULL` of the old column, or the next inserts fail. Then use only the new column.
+6. Drop the old column.
+
+A complete script with every step: [examples/existing-table.mjs](examples/existing-table.mjs).
 
 The readable values stay in old backups and in the write-ahead log until those are deleted.
 
@@ -318,7 +334,7 @@ Drizzle can wrap an error that happens while a query runs. Look at `error.cause`
 
 1. Keys are in a secret manager, and a backup of them is **not** stored with the database backup.
 2. `FIELD_KEY` and `SEARCH_KEY` are two different keys, and differ between staging and production.
-3. Every searchable column has an index with `searchIndex()`.
+3. Every searchable column has an index with `searchIndex()`. (The column holds data and was not searchable before? Follow [these steps](docs/QUERYING.md#make-a-column-with-data-searchable).)
 4. `encryptedCheck()` is on columns that other programs can write to.
 5. Your logs do not contain the values: turn off logging of request bodies. (Drizzle's query log shows only encrypted parameters for these columns.)
 6. You tried a restore: a backup of the database plus a backup of the keys gives readable data.
@@ -338,7 +354,7 @@ Drizzle can wrap an error that happens while a query runs. Look at `error.cause`
 
 Drizzle 0.45.0 and 0.45.1 are left out on purpose: they have a known SQL injection problem ([GHSA-gpj5-g38j-94v9](https://github.com/advisories/GHSA-gpj5-g38j-94v9)).
 
-The package changes how Drizzle builds PostgreSQL queries (it patches the class `PgDialect` once). Queries on ordinary tables stay exactly the same; the tests compare them. When it is loaded, it tries this on three small queries that are not sent, and stops with an error if the Drizzle version works in another way.
+The package changes how Drizzle builds PostgreSQL queries (it patches the class `PgDialect` once). Queries on ordinary tables stay exactly the same; the tests compare them. The first `createEncryption()` tries this on three small queries that are not sent, and stops with an error if the Drizzle version works in another way.
 
 It cannot run in a browser or on an edge runtime without `node:crypto`.
 
@@ -380,7 +396,9 @@ If you need ranges, sorting or text search on encrypted data, or an audit log of
 
 **Can I join on an encrypted email?** Only with another alias of the same column. Hashes are different for every column on purpose, so that nobody can compare two tables. Join on an id.
 
-**Does it work with `drizzle-kit push` and `generate`?** Yes. The columns are `json`, and `searchIndex()` is an ordinary expression index. No keys are needed if you pass them as functions.
+**Does it work with `drizzle-kit push` and `generate`?** Yes. The columns are `json`, and `searchIndex()` is an ordinary expression index. No keys are needed if you pass them as functions. (`push` of drizzle-kit 0.31 makes an index that has an ordinary column and an expression again on every run. It does so for every such index, also without encryption; `generate` does not.)
+
+**Does it work with drizzle-zod and drizzle-seed?** Yes, with a little help, because both see a custom column type. drizzle-zod (in Drizzle 1.0: `drizzle-orm/zod`) accepts any value for it, so give your own rule: `createInsertSchema(users, { email: z.string().email() })`. drizzle-seed needs a generator for each encrypted column: `seed(db, { users }).refine((f) => ({ users: { columns: { email: f.email() } } }))`.
 
 **Is this enough for GDPR, HIPAA or PCI DSS?** Encryption of fields helps with such rules, but no package makes you compliant. Ask someone who knows your case.
 

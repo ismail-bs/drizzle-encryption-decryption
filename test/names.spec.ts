@@ -464,7 +464,8 @@ describe('SQL text that names an encrypted column', () => {
       part.repeat(100_000 / part.length),
     );
     const plain = pg.pgTable('p', { id: pg.integer('id') });
-    const start = performance.now();
+    // The time of the processor, so that a busy computer does not fail the test.
+    const start = process.cpuUsage();
     for (const part of long) {
       for (const where of [sql.raw(part), sql`(select ${sql.raw(part)} from ${plain})`]) {
         try {
@@ -474,7 +475,8 @@ describe('SQL text that names an encrypted column', () => {
         }
       }
     }
-    expect(performance.now() - start).toBeLessThan(5000);
+    const { user, system } = process.cpuUsage(start);
+    expect((user + system) / 1000).toBeLessThan(5000);
   });
   // Encrypted columns are named email, phone, ssn, age and meta.
   same('as something else', (d, t) =>

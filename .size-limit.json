@@ -3,6 +3,6 @@
     "name": "ES module entry (minified + brotli, drizzle-orm excluded)",
     "path": "dist/index.mjs",
     "ignore": ["drizzle-orm", "node:crypto", "node:v8", "crypto", "v8"],
-    "limit": "20 kB"
+    "limit": "22 kB"
   }
 ]

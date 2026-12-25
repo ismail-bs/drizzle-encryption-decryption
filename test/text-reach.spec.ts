@@ -531,10 +531,10 @@ it('a deeply nested condition does not keep the server busy', () => {
   const [a, b] = [stats.id, stats.day];
   let where: any = eq(a, 1);
   for (let i = 0; i < 400; i++) where = orm.and(where, orm.or(eq(a, i), eq(b, 'x')));
-  const started = performance.now();
+  const started = process.cpuUsage();
   db.select().from(stats).where(where).toSQL();
-  // About 0.1 s. With the time growing by the cube of the depth: 4 s and more.
-  expect(performance.now() - started).toBeLessThan(2000);
+  // Processor time: a busy computer must not fail this. About 0.1 s. With the time growing by the cube of the depth: 4 s and more.
+  expect(process.cpuUsage(started).user / 1000).toBeLessThan(2000);
 });
 
 describe('comments are read as PostgreSQL reads them', () => {
@@ -595,7 +595,7 @@ describe('comments are read as PostgreSQL reads them', () => {
   });
   it('many comments do not keep the server busy', () => {
     // A pattern that tries every way to divide them: 0.7 s with 26, hours with 60.
-    const started = performance.now();
+    const started = process.cpuUsage();
     for (const [comments, end] of [
       ['*//*', ''],
       ['/**/', '"u"'],
@@ -607,6 +607,6 @@ describe('comments are read as PostgreSQL reads them', () => {
       const query = sql`select count(*) from ${people} ${text}`;
       expect(() => new (pg as any).PgDialect().sqlToQuery(query)).not.toThrow(RangeError);
     }
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(2000);
   });
 });

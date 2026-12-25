@@ -153,8 +153,11 @@ export class Provider implements KeyProvider {
     if (this.material !== undefined) {
       return Promise.resolve();
     }
-    // Wait for the load that runs (and a queued one), or start one.
-    return this.queued ?? this.pending ?? this.refresh();
+    // Wait for the load that runs (and a queued one), or start one. If the
+    // first of the two brought keys, a failure of the second is not one here.
+    return (this.queued ?? this.pending ?? this.refresh()).catch((error) => {
+      if (this.material === undefined) throw error;
+    });
   }
 
   refresh(): Promise<void> {

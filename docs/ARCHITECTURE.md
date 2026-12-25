@@ -205,13 +205,19 @@ sees keys and values.
 
 SQL text is outside the promise, but mistakes there are easy to make. The guard
 compares the words in the text with the encrypted columns of the tables in the
-same query, and refuses a match. It reads the text once, from left to right, so
-that long text takes no longer. It skips comments, string literals, casts,
+same query, and refuses a match. It reads the text from left to right, without
+going back, so that long text takes no longer. Text that is not only ASCII is read
+in three ways: as PostgreSQL does, which takes every other character as part of a
+name, and twice more strictly, because a pasted “quote” or an invisible character
+would else hide a name whose value is sent before PostgreSQL gives the error. A
+match in one of them is enough. It skips comments, string literals, casts,
 aliases, function calls and names with another table in front. A wrong refusal is
 possible when an unqualified name belongs to another table; the message says to
 write the table in front of it. A table that is only named in the text is
 recognized by its name, if the application has defined it with encrypted
-columns. That check only runs for SQL with values in it: without a value nothing
+columns. In a subquery, a name that a `${table}` of the text can have is that
+table's; the guard looks for the nearest one, as PostgreSQL does. It does so only
+in text with a "from", so that nothing else can stop the check of a name. That check only runs for SQL with values in it: without a value nothing
 readable can be sent, and migrations write such SQL. A parser for SQL was rejected: it would be the
 largest part of the package and still be wrong about functions and views.
 
@@ -229,7 +235,8 @@ on every table, alias, CTE and subquery around it. Reviews by hand found holes
 in this again and again, some of them opened by the fix of the last one.
 `test/shapes.spec.ts` therefore builds random queries with confusing names, runs
 them on ordinary and on encrypted tables, and fails on any difference that is
-not a refusal. It was checked against older versions of the guard with known
+not a refusal. `test/levels.spec.ts` does the same with SQL text that has
+subqueries of its own. Both were checked against older versions of the guard with known
 holes: a generator that does not find those proves nothing.
 
 ### ADR 0014: Check results as well
