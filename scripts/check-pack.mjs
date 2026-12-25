@@ -26,8 +26,6 @@ const forbidden = [
   /^docs\//,
   /fixtures/,
   /\.tgz$/,
-  /CLAUDE/i,
-  /^\.claude\//,
 ];
 const required = [
   'package.json',

@@ -55,6 +55,12 @@ jobs:
             *-*) [ "$DIST_TAG" = next ] || { echo "a prerelease must use the next dist-tag"; exit 1; } ;;
             *) [ "$DIST_TAG" != next ] || { echo "a stable version must not use next"; exit 1; } ;;
           esac
+          # A fix for an older line must not become what everyone installs.
+          if [ "$DIST_TAG" = latest ]; then
+            latest="$(npm view drizzle-encryption-decryption dist-tags.latest)"
+            newest="$(printf '%s\n' "$latest" "$actual" | sort -V | tail -n 1)"
+            [ "$newest" = "$actual" ] || { echo "$actual is older than latest ($latest)"; exit 1; }
+          fi
       - run: yarn install --frozen-lockfile --ignore-scripts
       - run: npm run build
       - name: Pack

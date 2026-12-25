@@ -43,6 +43,8 @@ npm run test:matrix
 
 ## First release
 
+Done on 2026-12-24 with version `1.0.0`. Kept as a record, and for a new package.
+
 Trusted publishing can only be set up for a package that exists on npm. So the
 first version is staged from your computer, and every later one by the workflow.
 The first version has no provenance statement, because it is not built on
@@ -136,6 +138,17 @@ that first use (seen on npmjs.com on 2026-12-19; npm does not document it).
    That job runs before anything that installs unlocked packages.
 4. After it is done: the npm page shows the version, the provenance and the
    README; the GitHub Release exists.
+
+A fix for an older version (`1.0.1` after `1.1.0`) cannot be released as it is:
+the workflow refuses to move `latest` back. It needs a dist-tag of its own first,
+such as `v1.0`, as a new choice of `dist_tag` in `release.yml`.
+
+## Warnings of the audit workflow
+
+`audit` fails for a high or critical problem in what users install: fix it with a
+release. For dev dependencies it only warns. Update them with the next Dependabot
+pull request, and dismiss an alert only if this repository does not use the
+affected part.
 
 ## Rollback
 
